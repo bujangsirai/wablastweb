@@ -5,6 +5,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
+from urllib.parse import quote_plus
 
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -19,7 +20,8 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 PROFILE_DIR = os.path.join(os.path.dirname(__file__), "chrome_profile")
-DEFAULT_WAIT = 35
+DEFAULT_WAIT = 20
+DEFAULT_DELAY = 0.6
 
 
 @dataclass
@@ -150,8 +152,10 @@ def wait_for_login(driver: webdriver.Chrome, timeout: int, status_callback: Opti
     )
 
 
-def open_chat(driver: webdriver.Chrome, phone: str, timeout: int = DEFAULT_WAIT):
+def open_chat(driver: webdriver.Chrome, phone: str, message: str = "", timeout: int = DEFAULT_WAIT):
     url = f"https://web.whatsapp.com/send?phone={phone}"
+    if message:
+        url += f"&text={quote_plus(message)}"
     driver.get(url)
 
     wait = WebDriverWait(driver, timeout)
@@ -164,25 +168,23 @@ def open_chat(driver: webdriver.Chrome, phone: str, timeout: int = DEFAULT_WAIT)
 
 
 def send_text_message(driver: webdriver.Chrome, phone: str, message: str, timeout: int = DEFAULT_WAIT):
-    msg_box = open_chat(driver, phone, timeout=timeout)
+    msg_box = open_chat(driver, phone, message=message, timeout=timeout)
     msg_box.click()
-    msg_box.send_keys(message)
     msg_box.send_keys(Keys.ENTER)
 
-    # Fallback for UI variants where Enter creates newline.
+    # Non-blocking fallback: click send only if button is immediately visible.
     send_selectors = [
         "button[data-testid='compose-btn-send']",
         "button[aria-label='Send']",
         "span[data-icon='send']",
     ]
-    wait = WebDriverWait(driver, 3)
     for selector in send_selectors:
-        try:
-            send_btn = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, selector)))
+        elements = driver.find_elements(By.CSS_SELECTOR, selector)
+        for send_btn in elements:
+            if not send_btn.is_displayed():
+                continue
             driver.execute_script("arguments[0].click();", send_btn)
-            break
-        except TimeoutException:
-            continue
+            return
 
 
 def parse_csv_jobs(csv_path: str, status_callback: Optional[Callable[[str], None]] = None) -> List[MessageJob]:
@@ -229,7 +231,12 @@ def parse_csv_jobs(csv_path: str, status_callback: Optional[Callable[[str], None
     return jobs
 
 
-def send_jobs(csv_path: str, wait_time: int = DEFAULT_WAIT, status_callback: Optional[Callable[[str], None]] = None):
+def send_jobs(
+    csv_path: str,
+    wait_time: int = DEFAULT_WAIT,
+    per_message_delay: float = DEFAULT_DELAY,
+    status_callback: Optional[Callable[[str], None]] = None,
+):
     jobs = parse_csv_jobs(csv_path, status_callback=status_callback)
     driver = create_logged_in_driver(wait_time=wait_time, status_callback=status_callback)
 
@@ -259,7 +266,8 @@ def send_jobs(csv_path: str, wait_time: int = DEFAULT_WAIT, status_callback: Opt
                     send_text_message(driver=driver, phone=job.phone, message=job.message, timeout=wait_time)
                     success_count += 1
                     sent = True
-                    time.sleep(2)
+                    if per_message_delay > 0:
+                        time.sleep(per_message_delay)
                     break
                 except (InvalidSessionIdException, WebDriverException, TimeoutException) as exc:
                     if attempt == 2:
@@ -326,7 +334,12 @@ def run_gui():
                 send_button.config(state="disabled")
                 choose_button.config(state="disabled")
                 set_status("Starting Chrome and loading WhatsApp Web...")
-                send_jobs(csv_path, wait_time=DEFAULT_WAIT, status_callback=set_status)
+                send_jobs(
+                    csv_path,
+                    wait_time=DEFAULT_WAIT,
+                    per_message_delay=DEFAULT_DELAY,
+                    status_callback=set_status,
+                )
                 messagebox.showinfo("Done", "All rows have been processed.")
             except Exception as exc:
                 messagebox.showerror("Error", str(exc))
@@ -364,7 +377,7 @@ def run_gui():
 
 def run_cli(args):
     if args.csv:
-        send_jobs(args.csv, wait_time=args.wait, status_callback=print)
+        send_jobs(args.csv, wait_time=args.wait, per_message_delay=args.delay, status_callback=print)
         return
 
     if not args.phone or not args.message:
@@ -389,6 +402,7 @@ if __name__ == "__main__":
     parser.add_argument("--phone", help="Single target number (international format)")
     parser.add_argument("--message", help="Message text")
     parser.add_argument("--wait", type=int, default=DEFAULT_WAIT, help="Wait timeout in seconds")
+    parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="Delay between messages in seconds")
     cli_args = parser.parse_args()
 
     if cli_args.gui or (not cli_args.csv and not cli_args.phone and not cli_args.message):

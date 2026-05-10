@@ -45,6 +45,12 @@ CLI mode (bulk CSV):
 python whatsapp_web_send.py --csv messages.csv
 ```
 
+Faster bulk mode (lower interval between rows):
+
+```bash
+python whatsapp_web_send.py --csv messages.csv --wait 20 --delay 0.4
+```
+
 CLI mode (single):
 
 ```bash
@@ -56,3 +62,4 @@ python whatsapp_web_send.py --phone 6281234567890 --message "Hello"
 - On first run, scan QR code in WhatsApp Web.
 - Keep Chrome open until process completes.
 - If startup fails, close all Chrome windows and retry.
+- `--delay` controls pause between messages. Lower is faster, but too low can increase failures.
